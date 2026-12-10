@@ -1,11 +1,13 @@
 #!/bin/sh
 # Boot script for the hosted n8n container (see Dockerfile).
 # 1. checks required secrets are present (names only, never values)
-# 2. imports the header-auth credential from N8N_WEBHOOK_AUTH_TOKEN
-# 3. imports + publishes the workflows shipped in the image
-# 4. execs n8n
-# The repo is the source of truth: edits made in the n8n editor are replaced
-# on the next restart.
+# 2. if LENDLOOP_IMPORT_ON_BOOT=true: imports the header-auth credential from
+#    N8N_WEBHOOK_AUTH_TOKEN and imports + publishes the workflows in the image
+# 3. execs n8n
+# Import is off in the hosted image: on 0.25 vCPU each `n8n import`/`publish`
+# boots a full n8n, which kept the port closed ~8 min and failed the platform
+# health check. scripts/n8n-sync-remote.sh runs the same import from a dev
+# machine against the remote database instead.
 set -eu
 
 missing=""
@@ -26,21 +28,29 @@ if [ -n "${N8N_WEBHOOK_URL:-}" ]; then
   export N8N_EDITOR_BASE_URL="${N8N_EDITOR_BASE_URL:-$N8N_WEBHOOK_URL}"
 fi
 
-echo "Importing LendLoop credential..."
-old_umask=$(umask)
-umask 077
-cred=$(mktemp)
-printf '[{"id":"lendloopHdrAuth1","name":"LendLoop webhook header","type":"httpHeaderAuth","data":{"name":"X-LendLoop-Auth","value":"%s"}}]' \
-  "$N8N_WEBHOOK_AUTH_TOKEN" > "$cred"
-n8n import:credentials --input="$cred" || { rm -f "$cred"; exit 1; }
-rm -f "$cred"
-umask "$old_umask"
+if [ "${LENDLOOP_IMPORT_ON_BOOT:-false}" = "true" ]; then
+  echo "Importing LendLoop credential..."
+  old_umask=$(umask)
+  umask 077
+  cred=$(mktemp)
+  printf '[{"id":"lendloopHdrAuth1","name":"LendLoop webhook header","type":"httpHeaderAuth","data":{"name":"X-LendLoop-Auth","value":"%s"}}]' \
+    "$N8N_WEBHOOK_AUTH_TOKEN" > "$cred"
+  n8n import:credentials --input="$cred" || { rm -f "$cred"; exit 1; }
+  rm -f "$cred"
+  umask "$old_umask"
 
-echo "Importing and publishing workflows..."
-n8n import:workflow --separate --input=/workflows
-for id in lendloopErrorWf1 lendloopNotifyWf lendloopRemindWf; do
-  n8n publish:workflow --id="$id"
-done
+  echo "Importing and publishing workflows..."
+  n8n import:workflow --separate --input=/workflows
+  for id in lendloopErrorWf1 lendloopNotifyWf lendloopRemindWf; do
+    n8n publish:workflow --id="$id"
+  done
+
+fi
+
+if [ "${LENDLOOP_IMPORT_ONLY:-false}" = "true" ]; then
+  echo "Import done (LENDLOOP_IMPORT_ONLY=true); not starting n8n."
+  exit 0
+fi
 
 echo "Starting n8n..."
 exec n8n start

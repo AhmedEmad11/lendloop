@@ -29,7 +29,7 @@ The signing scheme, idempotency and retries don't change. Only the URLs do: `N8N
 
 - **External Postgres.** The container disk doesn't survive redeploys.
 - **Owner account from env.** The owner is created from `N8N_INSTANCE_OWNER_*`, where the password is a bcrypt hash. Nobody can claim a fresh public instance through the setup page.
-- **Imports on every boot.** `start.sh` imports the header-auth credential (from env) and the three workflows (baked into the image), then publishes them. The repo stays the source of truth, so edits made in the editor are replaced on restart.
+- **Imports from your machine, not on boot.** `./scripts/n8n-sync-remote.sh` imports the header-auth credential and the three workflows into the hosted n8n's database and publishes them. It runs the n8n CLI on your machine with `.env.snapdeploy`. Run it once after setup and again whenever `n8n/workflows/` changes; a running n8n picks up the new versions by itself. On 0.25 vCPU, each `n8n import`/`publish` boots a full n8n. Doing that on every boot kept the port closed for about 8 minutes, and SnapDeploy failed the deploy with `PORT_NOT_RESPONDING` (D38). With no import, the port answers in about 37 s and webhooks register in about 75 s. `LENDLOOP_IMPORT_ON_BOOT=true` brings boot-time import back for hosts with more CPU.
 - **Tuned for 512 MB.** We measured ~360 MB steady and ~480 MB peak on the first boot, which is when the database migrations run.
   - Node's default heap cap (about half the container) crashed n8n under load, so the image raises it.
   - The Code-node runner gets a smaller heap.
@@ -69,11 +69,11 @@ You need `.env` from the quick start (the Clerk keys, plus `ADMIN_EMAILS` if you
 
    If your container has another URL, set `N8N_PUBLIC_URL=https://...` in `.env.cloud` first.
 6. **SnapDeploy.**
+   - Run `./scripts/n8n-sync-remote.sh` to import the credential and workflows into Neon (about 2 minutes).
    - Run `./scripts/n8n-image.sh`.
-   - Upload `lendloop-n8n.tar.gz` with **Deploy Your Application → Docker image upload**: name `lendloop-n8n`, port `5678`, size small.
-   - Open **Environment** and paste the contents of `.env.snapdeploy`.
-   - Restart the container.
-   - The logs should show `Owner was set up successfully` and `Editor is now accessible`. On 0.25 vCPU the first boot takes a few minutes. After that, `https://lendloop-n8n.containers.snapdeploy.app/healthz` returns `{"status":"ok"}`.
+   - Upload `lendloop-n8n.tar.gz` with **Deploy Your Application → Docker image upload**: name `lendloop-n8n`, port `5678`, size small. To replace an image you must delete the container first: re-uploading to an existing name returns 409. The URL stays the same.
+   - Open **Environment** and paste the contents of `.env.snapdeploy`, then restart.
+   - The logs show `Owner was set up successfully`, and `https://lendloop-n8n.containers.snapdeploy.app/healthz` returns `{"status":"ok"}` about a minute after start.
 7. **Vercel.** Import the GitHub repo and set:
 
    | Setting | Value |
