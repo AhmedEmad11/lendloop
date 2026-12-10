@@ -50,3 +50,4 @@ gitleaks-report*.json
 
 # hosted n8n image upload (scripts/n8n-image.sh)
 *.tar.gz
+.neon

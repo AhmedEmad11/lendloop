@@ -50,11 +50,17 @@ You need `.env` from the quick start (the Clerk keys, plus `ADMIN_EMAILS` if you
 2. **Secrets.** Run `./scripts/cloud-setup.sh`.
    - It creates `.env.cloud` (gitignored, mode 600) with new HMAC secrets, a webhook token and an n8n encryption key, all separate from your local ones.
    - It asks once for the n8n owner email and password, and stores only the bcrypt hash.
-3. **Neon.** Create a project. Under **Connect**, turn off connection pooling: n8n runs migrations and holds its own pool. Add these four lines to `.env.cloud`:
+3. **Neon.** Create a project (us-east-1 is closest to SnapDeploy). Get the **direct** connection string, not the pooled one, because n8n runs migrations and holds its own pool:
+   - **CLI:** `npx neon@latest connection-string <branch> --project-id <id>`
+   - **Dashboard:** **Connect**, with pooling off
+
+   Put its parts in `.env.cloud`:
    - `DB_POSTGRESDB_HOST`
    - `DB_POSTGRESDB_DATABASE`
    - `DB_POSTGRESDB_USER`
    - `DB_POSTGRESDB_PASSWORD`
+
+   The image raises n8n's DB pool to 8 connections with a 60 s wait. With the default 2 connections and 20 s, startup tasks timed out against a remote database and the webhooks never registered (D37).
 4. **Convex Cloud.** Choose **Create project**, then **Production → Settings → Deploy key**. Add the key to `.env.cloud` as `CONVEX_DEPLOY_KEY=prod:...`.
 5. **Run `./scripts/cloud-setup.sh` again.** This time it:
    - sets the Convex Cloud env vars: the issuer, both HMAC secrets, the webhook token, `ADMIN_EMAILS`, and `N8N_WEBHOOK_URL=https://lendloop-n8n.containers.snapdeploy.app/webhook`;
@@ -91,7 +97,7 @@ You need `.env` from the quick start (the Clerk keys, plus `ADMIN_EMAILS` if you
   - Convex retries each event 4 times over about 12 minutes, then marks it `failed` with `lastError`, which shows on the loan card and in Admin. This is the designed "nothing fails silently" path.
 - **Startup.** For a few seconds after `/healthz` turns green, webhooks return 404 while the workflows register. The 30-second Convex retry covers that.
 - **Scheduled reminders** (08:00 UTC) run only while the container is up. During a review you can run them by hand as in step 8.
-- **Neon** compute resumes on the first query after idling, which adds about a second.
+- **Neon** compute resumes on the first query after idling, which adds about a second. The first boot against an empty database runs about 300 migrations, which took about 2 minutes from Europe.
 
 ## Rotating or resetting
 

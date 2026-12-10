@@ -16,6 +16,10 @@ ENV N8N_PORT=5678 \
     DB_TYPE=postgresdb \
     DB_POSTGRESDB_PORT=5432 \
     DB_POSTGRESDB_SSL_ENABLED=true \
+    # n8n's default pool (2 connections, 20 s wait) starved on a remote database
+    # (Neon, cross-region): startup tasks timed out and webhooks never registered.
+    DB_POSTGRESDB_POOL_SIZE=8 \
+    DB_POSTGRESDB_CONNECTION_TIMEOUT=60000 \
     N8N_INSTANCE_OWNER_MANAGED_BY_ENV=true \
     N8N_BLOCK_ENV_ACCESS_IN_NODE=false \
     NODE_FUNCTION_ALLOW_BUILTIN=crypto \
