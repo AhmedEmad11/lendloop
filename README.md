@@ -17,6 +17,7 @@ Stack: Next.js 16 (App Router, TypeScript strict) · Tailwind CSS 4 · Clerk · 
 - [Security design](#security-design): RBAC, HMAC signing, data minimization
 - [Reliability design](#reliability-design): outbox, retries, idempotency, error workflow
 - [Testing and failure drills](#testing-and-failure-drills)
+- [Live demo on free tiers](docs/DEPLOY.md): Vercel + Convex Cloud + n8n on a Hugging Face Space + Neon, no card
 - [Production](#production) · [Known limitations](#known-limitations) · [PRODUCTION.md](PRODUCTION.md) · [Decision log](docs/DECISIONS.md) · [SRS](docs/SRS.md)
 
 ---
@@ -106,6 +107,10 @@ npx convex run seed:demo
 | <http://localhost:5678> | n8n (create the owner account on first visit to see the workflows) |
 
 To make an existing user an admin: `npx convex run users:setRole '{"email":"you@example.com","role":"admin"}'`.
+
+### Hosting it publicly
+
+[docs/DEPLOY.md](docs/DEPLOY.md) puts the same code on free tiers with no card: Vercel, Convex Cloud, n8n on a Hugging Face Space, and Neon Postgres. `scripts/cloud-setup.sh` and `scripts/hf-space-push.sh` do the wiring, and no secret values are printed or committed.
 
 ### Environment variables
 
@@ -330,7 +335,7 @@ The full note is in [PRODUCTION.md](PRODUCTION.md). The main changes:
 ## Known limitations
 
 - **Mock notification channel.** Messages go to the n8n container log. Swapping in the Email (SMTP) or Slack node with a credential is a one-node change.
-- **n8n dedupe state** is workflow static data. It's fine for one instance; queue mode with several workers would need a shared store (Redis or Postgres). n8n only saves static data on production (active) executions, so a manual "Execute workflow" test run does not remember event ids.
+- **n8n dedupe state** is workflow static data. It's fine for one instance; queue mode with several workers would need a shared store (Redis or Postgres). n8n only saves static data on production (active) executions, so a manual "Execute workflow" test run does not remember event ids. It also saves static data when the run ends, just after it answers the webhook, so an identical event sent again within milliseconds is not caught. Convex retries only failed deliveries, and the first retry comes 30 s later.
 - **List queries read whole tables** (`collect()`), which is fine for a neighborhood. Pagination and an availability index are in PRODUCTION.md.
 - **Dates are UTC calendar dates.** A user far from UTC may see "today" roll over at an unexpected local time.
 - Only the lender (or an admin) can mark a loan returned. Borrowers can't, by design (SRS FR-A5).
