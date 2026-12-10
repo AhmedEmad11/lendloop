@@ -47,3 +47,6 @@ next-env.d.ts
 # local secret-scan reports
 gitleaks-report*.json
 .convex-tmp/
+
+# hosted n8n image upload (scripts/n8n-image.sh)
+*.tar.gz

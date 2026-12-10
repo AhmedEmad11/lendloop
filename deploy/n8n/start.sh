@@ -1,5 +1,5 @@
 #!/bin/sh
-# Boot script for the n8n Hugging Face Space (see Dockerfile).
+# Boot script for the hosted n8n container (see Dockerfile).
 # 1. checks required secrets are present (names only, never values)
 # 2. imports the header-auth credential from N8N_WEBHOOK_AUTH_TOKEN
 # 3. imports + publishes the workflows shipped in the image
@@ -8,25 +8,23 @@
 # on the next restart.
 set -eu
 
-# Hugging Face sets SPACE_HOST (e.g. user-lendloop-n8n.hf.space); n8n needs its public URL.
-if [ -z "${N8N_WEBHOOK_URL:-}" ] && [ -n "${SPACE_HOST:-}" ]; then
-  export N8N_WEBHOOK_URL="https://$SPACE_HOST/"
-fi
-
 missing=""
 for name in N8N_ENCRYPTION_KEY N8N_INSTANCE_OWNER_EMAIL N8N_INSTANCE_OWNER_PASSWORD_HASH \
   N8N_WEBHOOK_AUTH_TOKEN LENDLOOP_N8N_HMAC_SECRET LENDLOOP_CONVEX_HMAC_SECRET \
-  CONVEX_HTTP_URL N8N_WEBHOOK_URL \
+  CONVEX_HTTP_URL \
   DB_POSTGRESDB_HOST DB_POSTGRESDB_DATABASE DB_POSTGRESDB_USER DB_POSTGRESDB_PASSWORD; do
   eval "value=\${$name:-}"
   [ -n "$value" ] || missing="$missing $name"
 done
 if [ -n "$missing" ]; then
-  echo "Missing Space secrets/variables:$missing" >&2
+  echo "Missing env vars:$missing" >&2
   echo "See docs/DEPLOY.md in the LendLoop repo." >&2
   exit 1
 fi
-export N8N_EDITOR_BASE_URL="${N8N_EDITOR_BASE_URL:-$N8N_WEBHOOK_URL}"
+# Optional: the public base URL, so the editor shows correct webhook URLs.
+if [ -n "${N8N_WEBHOOK_URL:-}" ]; then
+  export N8N_EDITOR_BASE_URL="${N8N_EDITOR_BASE_URL:-$N8N_WEBHOOK_URL}"
+fi
 
 echo "Importing LendLoop credential..."
 old_umask=$(umask)

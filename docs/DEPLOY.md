@@ -6,115 +6,95 @@ This guide hosts LendLoop publicly with no credit card. The [README quick start]
 |---|---|---|
 | Next.js | Vercel (Hobby) | Builds from the GitHub repo. |
 | Convex | Convex Cloud (free plan) | Same code. Crons and the scheduler work as they do locally. |
-| n8n | Hugging Face Space (Docker, CPU basic) | Sleeps after 48 h without traffic. The disk is wiped on restart, so n8n keeps its data in Postgres. |
+| n8n | SnapDeploy (free container, 512 MB, 0.25 vCPU) | 100 running hours a month, so it covers a review window, not 24/7. The disk is wiped on redeploy, so n8n keeps its data in Postgres. |
 | n8n database | Neon Postgres (free plan) | Compute suspends after 5 min idle and wakes on the next query. |
 | Auth | The Clerk development instance you already use | Works on `*.vercel.app` as is. |
+
+We tried Render first, but it now asks for a card. Hugging Face was next, but Docker Spaces now need a PRO plan (`402 Payment Required`). See D32 in the [decision log](DECISIONS.md).
 
 ```mermaid
 flowchart LR
   B[Browser] --> V[Vercel<br/>Next.js]
   B -- JWT --> C[Convex Cloud]
-  C -- "POST /webhook/lendloop/request-event<br/>HMAC + header auth" --> H[HF Space<br/>n8n]
-  H -- "GET/POST https://&lt;deployment&gt;.convex.site/n8n/*<br/>HMAC" --> C
-  H --> N[(Neon Postgres)]
+  C -- "POST /webhook/lendloop/request-event<br/>HMAC + header auth" --> S[SnapDeploy<br/>n8n]
+  S -- "GET/POST https://&lt;deployment&gt;.convex.site/n8n/*<br/>HMAC" --> C
+  S --> N[(Neon Postgres)]
 ```
 
 The signing scheme, idempotency and retries don't change. Only the URLs do: `N8N_WEBHOOK_URL` and `CONVEX_HTTP_URL` now point at public HTTPS hosts instead of Docker hostnames.
 
+## The n8n image
+
+`deploy/n8n/` is the compose n8n service turned into a standalone image: the same version (2.48.6) and the same flags, with these changes.
+
+- **External Postgres.** The container disk doesn't survive redeploys.
+- **Owner account from env.** The owner is created from `N8N_INSTANCE_OWNER_*`, where the password is a bcrypt hash. Nobody can claim a fresh public instance through the setup page.
+- **Imports on every boot.** `start.sh` imports the header-auth credential (from env) and the three workflows (baked into the image), then publishes them. The repo stays the source of truth, so edits made in the editor are replaced on restart.
+- **Tuned for 512 MB.** We measured ~360 MB steady and ~480 MB peak on the first boot, which is when the database migrations run.
+  - Node's default heap cap (about half the container) crashed n8n under load, so the image raises it.
+  - The Code-node runner gets a smaller heap.
+  - Optional modules LendLoop doesn't use (AI, MCP, chat, SSO, insights…) are switched off.
+- **Fails loudly on missing config.** If a required env var is missing, the container exits and logs the names only.
+
+`./scripts/n8n-image.sh` builds it for linux/arm64 (SnapDeploy's architecture) and saves `lendloop-n8n.tar.gz` for upload.
+
 ## Steps
 
-You need `.env` from the quick start, which holds the Clerk keys and optionally `ADMIN_EMAILS`, plus Docker (used only to hash the n8n owner password).
+You need `.env` from the quick start (the Clerk keys, plus `ADMIN_EMAILS` if you want it) and Docker.
 
-### 1. Create the accounts
+1. **Accounts.** Sign up with GitHub or email; none of these asks for a card:
+   - <https://dashboard.convex.dev>
+   - <https://console.neon.tech>
+   - <https://snapdeploy.dev>
+   - <https://vercel.com>
+2. **Secrets.** Run `./scripts/cloud-setup.sh`.
+   - It creates `.env.cloud` (gitignored, mode 600) with new HMAC secrets, a webhook token and an n8n encryption key, all separate from your local ones.
+   - It asks once for the n8n owner email and password, and stores only the bcrypt hash.
+3. **Neon.** Create a project. Under **Connect**, turn off connection pooling: n8n runs migrations and holds its own pool. Add these four lines to `.env.cloud`:
+   - `DB_POSTGRESDB_HOST`
+   - `DB_POSTGRESDB_DATABASE`
+   - `DB_POSTGRESDB_USER`
+   - `DB_POSTGRESDB_PASSWORD`
+4. **Convex Cloud.** Choose **Create project**, then **Production → Settings → Deploy key**. Add the key to `.env.cloud` as `CONVEX_DEPLOY_KEY=prod:...`.
+5. **Run `./scripts/cloud-setup.sh` again.** This time it:
+   - sets the Convex Cloud env vars: the issuer, both HMAC secrets, the webhook token, `ADMIN_EMAILS`, and `N8N_WEBHOOK_URL=https://lendloop-n8n.containers.snapdeploy.app/webhook`;
+   - deploys the Convex functions;
+   - writes `.env.snapdeploy`, the n8n container env.
 
-Sign up with GitHub or email; none of these asks for a card:
-- <https://dashboard.convex.dev>
-- <https://console.neon.tech>
-- <https://huggingface.co/join>
-- <https://vercel.com>
+   If your container has another URL, set `N8N_PUBLIC_URL=https://...` in `.env.cloud` first.
+6. **SnapDeploy.**
+   - Run `./scripts/n8n-image.sh`.
+   - Upload `lendloop-n8n.tar.gz` with **Deploy Your Application → Docker image upload**: name `lendloop-n8n`, port `5678`, size small.
+   - Open **Environment** and paste the contents of `.env.snapdeploy`.
+   - Restart the container.
+   - The logs should show `Owner was set up successfully` and `Editor is now accessible`. On 0.25 vCPU the first boot takes a few minutes. After that, `https://lendloop-n8n.containers.snapdeploy.app/healthz` returns `{"status":"ok"}`.
+7. **Vercel.** Import the GitHub repo and set:
 
-### 2. Generate demo secrets
+   | Setting | Value |
+   |---|---|
+   | Build command | `npx convex deploy --cmd 'npm run build'` |
+   | Env `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` | from `.env` |
+   | Env `CLERK_SECRET_KEY` | from `.env` |
+   | Env `CONVEX_DEPLOY_KEY` | from `.env.cloud` |
 
-```bash
-./scripts/cloud-setup.sh
-```
-
-The script:
-- creates `.env.cloud` (gitignored, mode 600) with new HMAC secrets, a webhook token and an n8n encryption key, all separate from your local ones;
-- asks once for the n8n owner email and password, and stores only the bcrypt hash;
-- stops and tells you which two values to add next.
-
-### 3. Convex Cloud
-
-1. In the Convex dashboard, choose **Create project** and name it `lendloop`.
-2. Open **Production → Settings → Deploy key → Generate**.
-3. Add it to `.env.cloud` as `CONVEX_DEPLOY_KEY=prod:...`.
-
-### 4. Hugging Face Space
-
-1. Go to **New Space**:
-   - **Name:** `lendloop-n8n`
-   - **SDK:** Docker (Blank)
-   - **Hardware:** CPU basic (free)
-   - **Visibility:** **Public**
-2. Add `HF_SPACE=<your-hf-name>/lendloop-n8n` to `.env.cloud`.
-
-The Space must be public because private Spaces need a Hugging Face token on every request, and Convex can't send one. A public Space is still protected:
-- the editor needs the owner login, which is created from env so nobody can claim the instance first;
-- the webhook needs both the header token and a valid HMAC signature;
-- the Space repo contains only the Dockerfile, the boot script and the workflow JSON, which are already public on GitHub and hold no secrets.
-
-### 5. Neon
-
-1. Create a project (Postgres 16 or newer, in the region nearest you).
-2. Open **Connect** and turn off **Connection pooling**, so you get the direct host. n8n runs migrations and holds its own pool.
-3. Note the host, database, user and password for step 6.
-
-### 6. Configure Convex, then the Space
-
-```bash
-./scripts/cloud-setup.sh      # again: sets Convex Cloud env vars and deploys the functions
-```
-
-It finishes by listing the Space secrets to add, by name only. In the Space, open **Settings → Variables and secrets → New secret** and copy each value from `.env.cloud`, plus the four `DB_POSTGRESDB_*` values from Neon. Then push the Space:
-
-```bash
-./scripts/hf-space-push.sh    # git asks for your HF username and a write token
-```
-
-The Space builds and boots in about 2–3 minutes. Its **Logs** tab should show `Owner was set up successfully` and `Editor is now accessible`. `https://<hf-name>-lendloop-n8n.hf.space/healthz` returns `{"status":"ok"}`. If a secret is missing, the log names it (values are never shown).
-
-### 7. Vercel
-
-Import the GitHub repo as a new project and set:
-
-| Setting | Value |
-|---|---|
-| Build command | `npx convex deploy --cmd 'npm run build'` |
-| Env `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` | from `.env` |
-| Env `CLERK_SECRET_KEY` | from `.env` |
-| Env `CONVEX_DEPLOY_KEY` | from `.env.cloud` |
-
-`convex deploy --cmd` pushes the Convex functions and injects `NEXT_PUBLIC_CONVEX_URL` into the Next.js build, so you don't set that one yourself.
-
-### 8. Check it end to end
-
-1. Open the Vercel URL and sign in. Your email becomes admin if it is in `ADMIN_EMAILS`.
-2. With a second account (or a Clerk test user), request one of your tools.
-3. You should see:
-   - the Space logs show `[lendloop] request.created -> y***@...`;
-   - the Convex dashboard (**Data → automationEvents**) shows the event as `sent`.
-4. **Reminders:** in the n8n editor, open "Overdue reminders" and click **Execute workflow**. **Admin → Automation issues** stays empty, and the Convex log shows the signed calls.
+   `convex deploy --cmd` pushes the functions and injects `NEXT_PUBLIC_CONVEX_URL` into the build.
+8. **Check it end to end.**
+   1. Sign in on the Vercel URL. Your email becomes admin if it is in `ADMIN_EMAILS`.
+   2. With a second account, request one of your tools.
+   3. The SnapDeploy logs show `[lendloop] request.created -> y***@...`, and Convex **Data → automationEvents** shows the event as `sent`.
+   4. For reminders, open "Overdue reminders" in the n8n editor and choose **Execute workflow**.
 
 ## How the free tiers behave
 
-- **Space asleep:** after 48 h without traffic the Space sleeps. The next Convex event wakes it, but the first attempt fails while n8n boots. The retry schedule (30 s, 2 min, 10 min) covers the 2–3 minute cold start, so the notification still arrives. If all four attempts fail, the event is marked `failed` with `lastError`, which is the designed "nothing fails silently" path.
-- **Scheduled reminders** (08:00 UTC) only run while the Space is awake. During a review window you can run them by hand as in step 8.
-- **Neon compute** suspends when idle and resumes on the next query, adding about a second. The free plan's monthly compute hours cover the demo, but not 24/7 traffic.
-- **The editor is read-mostly:** the Space re-imports the workflows from the repo on every boot, so edits made in the n8n editor are replaced. Change the JSON in `n8n/workflows/` and re-run `hf-space-push.sh`.
+- **Running hours.** SnapDeploy's free plan has 100 running hours a month. Stop the container between review windows. While it's down:
+  - the app keeps working;
+  - Convex retries each event 4 times over about 12 minutes, then marks it `failed` with `lastError`, which shows on the loan card and in Admin. This is the designed "nothing fails silently" path.
+- **Startup.** For a few seconds after `/healthz` turns green, webhooks return 404 while the workflows register. The 30-second Convex retry covers that.
+- **Scheduled reminders** (08:00 UTC) run only while the container is up. During a review you can run them by hand as in step 8.
+- **Neon** compute resumes on the first query after idling, which adds about a second.
 
 ## Rotating or resetting
 
-- **One secret:** delete its line from `.env.cloud`, re-run `cloud-setup.sh` (which updates Convex), then update the matching Space secret. The Space restarts when a secret changes.
-- **n8n owner password:** delete `N8N_INSTANCE_OWNER_PASSWORD_HASH` from `.env.cloud`, re-run the script, then update the Space secret.
-- **Never change `N8N_ENCRYPTION_KEY`** while the Neon database has data, because n8n can no longer decrypt the stored credential. To start over, drop and recreate the Neon database, then restart the Space.
+- **One secret.** Delete its line from `.env.cloud` and re-run `cloud-setup.sh`, which updates Convex and rewrites `.env.snapdeploy`. Then re-paste the SnapDeploy env.
+- **n8n owner password.** Delete `N8N_INSTANCE_OWNER_PASSWORD_HASH` from `.env.cloud`, then re-run the script and re-paste.
+- **Never change `N8N_ENCRYPTION_KEY`** while Neon holds data, because n8n can no longer decrypt the stored credential. To start over, recreate the Neon database, then restart the container.

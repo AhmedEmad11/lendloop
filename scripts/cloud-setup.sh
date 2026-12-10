@@ -1,17 +1,19 @@
 #!/usr/bin/env bash
-# Prepares the free-tier live demo (Vercel + Convex Cloud + n8n on a Hugging Face
-# Space + Neon Postgres). Safe to re-run. See docs/DEPLOY.md.
+# Prepares the free-tier live demo (Vercel + Convex Cloud + n8n on SnapDeploy +
+# Neon Postgres). Safe to re-run; each step runs once its inputs exist.
+# See docs/DEPLOY.md.
 #
 #   1. creates .env.cloud (gitignored, chmod 600) with fresh secrets for the demo;
 #      they are separate from the local .env ones
 #   2. asks once for the n8n owner email + password and stores only a bcrypt hash
-#   3. sets the Convex Cloud env vars and deploys the functions
-#      (needs CONVEX_DEPLOY_KEY and HF_SPACE in .env.cloud)
-#   4. lists which Space secrets and Vercel env vars to paste (names only)
+#   3. writes .env.snapdeploy (gitignored, chmod 600): the n8n container env to
+#      paste into SnapDeploy > container > Environment
+#   4. with CONVEX_DEPLOY_KEY: sets the Convex Cloud env vars and deploys functions
 #
-# Secret values are never printed. Copy them from .env.cloud into each dashboard.
+# Secret values are never printed.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+export PATH="$HOME/.local/bin:$PATH"
 
 N8N_IMAGE=docker.n8n.io/n8nio/n8n:2.48.6
 CLOUD=.env.cloud
@@ -27,10 +29,12 @@ put() { # put NAME VALUE: replace or append in .env.cloud
 
 has NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY .env || { echo "Add the Clerk keys to .env first (README > Clerk)." >&2; exit 1; }
 
+# --- 1. generated secrets ---------------------------------------------------
 for key in LENDLOOP_N8N_HMAC_SECRET LENDLOOP_CONVEX_HMAC_SECRET N8N_WEBHOOK_AUTH_TOKEN N8N_ENCRYPTION_KEY; do
   if ! has "$key" "$CLOUD"; then put "$key" "$(openssl rand -hex 32)"; echo "generated $key"; fi
 done
 
+# --- 2. n8n owner -----------------------------------------------------------
 if ! has N8N_INSTANCE_OWNER_PASSWORD_HASH "$CLOUD"; then
   read -rp "n8n owner email (your login for the n8n editor): " owner
   read -rsp "n8n owner password (8+ chars, 1 number, 1 capital): " pw; echo
@@ -42,56 +46,55 @@ if ! has N8N_INSTANCE_OWNER_PASSWORD_HASH "$CLOUD"; then
   echo "stored bcrypt hash of the n8n owner password (the password itself is not saved)"
 fi
 
-for key in CONVEX_DEPLOY_KEY HF_SPACE; do
-  if ! has "$key" "$CLOUD"; then
-    echo
-    echo "Next: add $key to $CLOUD, then re-run this script."
-    echo "  CONVEX_DEPLOY_KEY  Convex dashboard > your project > Production > Settings > Deploy key"
-    echo "  HF_SPACE           your Space id, e.g. your-hf-name/lendloop-n8n"
-    exit 0
-  fi
+# Derived URLs (once their inputs exist).
+if has CONVEX_DEPLOY_KEY "$CLOUD"; then
+  deploy_key=$(get CONVEX_DEPLOY_KEY "$CLOUD")
+  deployment=${deploy_key#*:}; deployment=${deployment%%|*}
+  put CONVEX_HTTP_URL "https://$deployment.convex.site"
+fi
+n8n_url=$(get N8N_PUBLIC_URL "$CLOUD" 2>/dev/null || true)
+n8n_url=${n8n_url:-https://lendloop-n8n.containers.snapdeploy.app}
+n8n_url=${n8n_url%/}
+
+CONTAINER_ENV="N8N_ENCRYPTION_KEY N8N_INSTANCE_OWNER_EMAIL N8N_INSTANCE_OWNER_PASSWORD_HASH
+  N8N_WEBHOOK_AUTH_TOKEN LENDLOOP_N8N_HMAC_SECRET LENDLOOP_CONVEX_HMAC_SECRET CONVEX_HTTP_URL
+  DB_POSTGRESDB_HOST DB_POSTGRESDB_DATABASE DB_POSTGRESDB_USER DB_POSTGRESDB_PASSWORD"
+
+# --- 3. n8n container env ---------------------------------------------------
+out=.env.snapdeploy
+: > "$out"; chmod 600 "$out"
+missing=""
+for key in $CONTAINER_ENV; do
+  if has "$key" "$CLOUD"; then echo "$key=$(get "$key" "$CLOUD")" >> "$out"; else missing="$missing $key"; fi
 done
+echo "N8N_WEBHOOK_URL=$n8n_url/" >> "$out"
+echo "wrote $out (n8n container env, values not shown)"
+[ -z "$missing" ] || echo "  still missing:$missing"
 
-deploy_key=$(get CONVEX_DEPLOY_KEY "$CLOUD")
-deployment=${deploy_key#*:}; deployment=${deployment%%|*}
-space=$(get HF_SPACE "$CLOUD")
-# HF subdomain: "<owner>-<name>.hf.space", lowercased, with "_" and "." turned into "-".
-space_host="$(echo "${space/\//-}" | tr 'A-Z_.' 'a-z--').hf.space"
-convex_site="https://$deployment.convex.site"
-put CONVEX_HTTP_URL "$convex_site"
+# --- 4. Convex Cloud --------------------------------------------------------
+if [ -n "${deploy_key:-}" ]; then
+  pk=$(get NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY .env)
+  issuer="https://$(echo "${pk#pk_*_}" | base64 -d 2>/dev/null | tr -d '$')"
+  echo "Setting Convex Cloud env vars on $deployment..."
+  envfile=$(mktemp); chmod 600 "$envfile"
+  {
+    echo "CLERK_JWT_ISSUER_DOMAIN=$issuer"
+    echo "N8N_WEBHOOK_URL=$n8n_url/webhook"
+    for key in LENDLOOP_N8N_HMAC_SECRET LENDLOOP_CONVEX_HMAC_SECRET N8N_WEBHOOK_AUTH_TOKEN; do
+      echo "$key=$(get "$key" "$CLOUD")"
+    done
+    if has ADMIN_EMAILS .env; then echo "ADMIN_EMAILS=$(get ADMIN_EMAILS .env)"; fi
+  } > "$envfile"
+  CONVEX_DEPLOY_KEY="$deploy_key" npx convex env set --force --from-file "$envfile" >/dev/null
+  rm -f "$envfile"
+  echo "Deploying Convex functions..."
+  CONVEX_DEPLOY_KEY="$deploy_key" npx convex deploy
+fi
 
-pk=$(get NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY .env)
-issuer="https://$(echo "${pk#pk_*_}" | base64 -d 2>/dev/null | tr -d '$')"
-
-echo "Setting Convex Cloud env vars on $deployment..."
-envfile=$(mktemp); trap 'rm -f "$envfile"' EXIT; chmod 600 "$envfile"
-{
-  echo "CLERK_JWT_ISSUER_DOMAIN=$issuer"
-  echo "N8N_WEBHOOK_URL=https://$space_host/webhook"
-  for key in LENDLOOP_N8N_HMAC_SECRET LENDLOOP_CONVEX_HMAC_SECRET N8N_WEBHOOK_AUTH_TOKEN; do
-    echo "$key=$(get "$key" "$CLOUD")"
-  done
-  if has ADMIN_EMAILS .env; then echo "ADMIN_EMAILS=$(get ADMIN_EMAILS .env)"; fi
-} > "$envfile"
-CONVEX_DEPLOY_KEY="$deploy_key" npx convex env set --force --from-file "$envfile" >/dev/null
-
-echo "Deploying Convex functions..."
-CONVEX_DEPLOY_KEY="$deploy_key" npx convex deploy
-
-cat <<EOF
-
-Done. Convex Cloud is configured. Values are in $CLOUD; nothing was printed.
-
-Hugging Face Space ($space) > Settings > Variables and secrets.
-Add each as a *Secret*, copying the value from $CLOUD:
-  N8N_ENCRYPTION_KEY  N8N_INSTANCE_OWNER_EMAIL  N8N_INSTANCE_OWNER_PASSWORD_HASH
-  N8N_WEBHOOK_AUTH_TOKEN  LENDLOOP_N8N_HMAC_SECRET  LENDLOOP_CONVEX_HMAC_SECRET
-  CONVEX_HTTP_URL (= $convex_site)
-plus the Neon connection, from Neon > Connect (direct connection, not pooled):
-  DB_POSTGRESDB_HOST  DB_POSTGRESDB_DATABASE  DB_POSTGRESDB_USER  DB_POSTGRESDB_PASSWORD
-Then push the Space:  ./scripts/hf-space-push.sh
-
-Vercel > Project > Settings > Environment Variables:
-  NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY  CLERK_SECRET_KEY  (from .env)
-  CONVEX_DEPLOY_KEY                  (from $CLOUD)
-EOF
+# --- what's left ------------------------------------------------------------
+echo
+has DB_POSTGRESDB_HOST "$CLOUD" || echo "- Add DB_POSTGRESDB_HOST/_DATABASE/_USER/_PASSWORD from Neon > Connect (pooling off) to $CLOUD."
+has CONVEX_DEPLOY_KEY "$CLOUD" || echo "- Add CONVEX_DEPLOY_KEY (Convex dashboard > Production > Settings > Deploy key) to $CLOUD."
+echo "- Re-run this script after adding any of the above."
+echo "- Paste .env.snapdeploy into SnapDeploy > lendloop-n8n > Environment (replace all), then restart it."
+echo "- Vercel env: NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY, CLERK_SECRET_KEY (from .env), CONVEX_DEPLOY_KEY (from $CLOUD)."
