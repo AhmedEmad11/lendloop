@@ -5,6 +5,12 @@ A neighborhood tool-lending board. Neighbors list tools, request them for a date
 
 Stack: Next.js 16 (App Router, TypeScript strict) · Tailwind CSS 4 · Clerk · Convex (self-hosted) · n8n · Vitest + convex-test.
 
+**Live demo:** <https://lendloop-puce-nu.vercel.app>
+- Sign up with any email; it runs on a Clerk development instance.
+- Admin is granted on request.
+- The n8n automation runs in a GitHub Codespace that is started for review windows. While it's stopped, the app still works and notifications show as `failed` after their retries, the designed fallback.
+- How it's hosted: [docs/DEPLOY.md](docs/DEPLOY.md).
+
 | Public page | Tools board | Borrow dialog |
 |---|---|---|
 | ![Public page](docs/screenshots/public.png) | ![Tools board](docs/screenshots/tools.png) | ![Borrow dialog](docs/screenshots/borrow-dialog.png) |
