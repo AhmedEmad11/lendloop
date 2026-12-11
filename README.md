@@ -17,7 +17,7 @@ Stack: Next.js 16 (App Router, TypeScript strict) · Tailwind CSS 4 · Clerk · 
 - [Security design](#security-design): RBAC, HMAC signing, data minimization
 - [Reliability design](#reliability-design): outbox, retries, idempotency, error workflow
 - [Testing and failure drills](#testing-and-failure-drills)
-- [Live demo on free tiers](docs/DEPLOY.md): Vercel + Convex Cloud + n8n on SnapDeploy + Neon, no card
+- [Live demo on free tiers](docs/DEPLOY.md): Vercel + Convex Cloud + n8n in a GitHub Codespace + Neon, no card
 - [Production](#production) · [Known limitations](#known-limitations) · [PRODUCTION.md](PRODUCTION.md) · [Decision log](docs/DECISIONS.md) · [SRS](docs/SRS.md)
 
 ---
@@ -110,7 +110,7 @@ To make an existing user an admin: `npx convex run users:setRole '{"email":"you@
 
 ### Hosting it publicly
 
-[docs/DEPLOY.md](docs/DEPLOY.md) puts the same code on free tiers with no card: Vercel, Convex Cloud, n8n on SnapDeploy (the `deploy/n8n/` image, tuned for 512 MB), and Neon Postgres. `scripts/cloud-setup.sh` and `scripts/n8n-image.sh` do the wiring, and no secret values are printed or committed.
+[docs/DEPLOY.md](docs/DEPLOY.md) puts the same code on free tiers with no card: Vercel, Convex Cloud, n8n in a GitHub Codespace (the `deploy/n8n/` image, run by `.devcontainer/`), and Neon Postgres. `scripts/cloud-setup.sh` and `scripts/codespace-secrets.sh` do the wiring, and no secret values are printed or committed.
 
 ### Environment variables
 

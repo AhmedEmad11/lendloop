@@ -6,17 +6,21 @@ This guide hosts LendLoop publicly with no credit card. The [README quick start]
 |---|---|---|
 | Next.js | Vercel (Hobby) | Builds from the GitHub repo. |
 | Convex | Convex Cloud (free plan) | Same code. Crons and the scheduler work as they do locally. |
-| n8n | SnapDeploy (free container, 512 MB, 0.25 vCPU) | 100 running hours a month, so it covers a review window, not 24/7. The disk is wiped on redeploy, so n8n keeps its data in Postgres. |
+| n8n | GitHub Codespaces (2 cores, 8 GB) | Free personal quota: 120 core-hours a month, so about 60 hours on this machine. It stops when idle, so it covers a review window, not 24/7. n8n keeps its data in Postgres. |
 | n8n database | Neon Postgres (free plan) | Compute suspends after 5 min idle and wakes on the next query. |
 | Auth | The Clerk development instance you already use | Works on `*.vercel.app` as is. |
 
-We tried Render first, but it now asks for a card. Hugging Face was next, but Docker Spaces now need a PRO plan (`402 Payment Required`). See D32 in the [decision log](DECISIONS.md).
+Finding a free n8n host took several tries (D32, D39 in the [decision log](DECISIONS.md)):
+- Render, Northflank and Koyeb now ask for a card.
+- Hugging Face Docker Spaces need a PRO plan (`402 Payment Required`).
+- Zeabur no longer accepts new customers.
+- SnapDeploy's free container (0.25 vCPU, 512 MB) never finished booting n8n.
 
 ```mermaid
 flowchart LR
   B[Browser] --> V[Vercel<br/>Next.js]
   B -- JWT --> C[Convex Cloud]
-  C -- "POST /webhook/lendloop/request-event<br/>HMAC + header auth" --> S[SnapDeploy<br/>n8n]
+  C -- "POST /webhook/lendloop/request-event<br/>HMAC + header auth" --> S[Codespace<br/>n8n]
   S -- "GET/POST https://&lt;deployment&gt;.convex.site/n8n/*<br/>HMAC" --> C
   S --> N[(Neon Postgres)]
 ```
@@ -25,18 +29,16 @@ The signing scheme, idempotency and retries don't change. Only the URLs do: `N8N
 
 ## The n8n image
 
-`deploy/n8n/` is the compose n8n service turned into a standalone image: the same version (2.48.6) and the same flags, with these changes.
+`deploy/n8n/` is the compose n8n service turned into a standalone image: the same version (2.48.6) and the same flags, with these changes. The codespace builds and runs it (`scripts/codespace-n8n.sh`, run by `.devcontainer/devcontainer.json` on every start).
 
 - **External Postgres.** The container disk doesn't survive redeploys.
 - **Owner account from env.** The owner is created from `N8N_INSTANCE_OWNER_*`, where the password is a bcrypt hash. Nobody can claim a fresh public instance through the setup page.
-- **Imports from your machine, not on boot.** `./scripts/n8n-sync-remote.sh` imports the header-auth credential and the three workflows into the hosted n8n's database and publishes them. It runs the n8n CLI on your machine with `.env.snapdeploy`. Run it once after setup and again whenever `n8n/workflows/` changes; a running n8n picks up the new versions by itself. On 0.25 vCPU, each `n8n import`/`publish` boots a full n8n. Doing that on every boot kept the port closed for about 8 minutes, and SnapDeploy failed the deploy with `PORT_NOT_RESPONDING` (D38). With no import, the port answers in about 37 s and webhooks register in about 75 s. `LENDLOOP_IMPORT_ON_BOOT=true` brings boot-time import back for hosts with more CPU.
-- **Tuned for 512 MB.** We measured ~360 MB steady and ~480 MB peak on the first boot, which is when the database migrations run.
+- **Imports on boot.** With `LENDLOOP_IMPORT_ON_BOOT=true` (set by the codespace script), it imports the header-auth credential (from env) and the three workflows (baked into the image), then publishes them. The repo stays the source of truth, so edits made in the editor are replaced on restart. It defaults to off for tiny hosts (D38).
+- **Tuned for 512 MB**, from the SnapDeploy attempt. Harmless on the codespace. We measured ~360 MB steady and ~480 MB peak on the first boot, which is when the database migrations run.
   - Node's default heap cap (about half the container) crashed n8n under load, so the image raises it.
   - The Code-node runner gets a smaller heap.
   - Optional modules LendLoop doesn't use (AI, MCP, chat, SSO, insights…) are switched off.
 - **Fails loudly on missing config.** If a required env var is missing, the container exits and logs the names only.
-
-`./scripts/n8n-image.sh` builds it for linux/arm64 (SnapDeploy's architecture) and saves `lendloop-n8n.tar.gz` for upload.
 
 ## Steps
 
@@ -45,12 +47,12 @@ You need `.env` from the quick start (the Clerk keys, plus `ADMIN_EMAILS` if you
 1. **Accounts.** Sign up with GitHub or email; none of these asks for a card:
    - <https://dashboard.convex.dev>
    - <https://console.neon.tech>
-   - <https://snapdeploy.dev>
    - <https://vercel.com>
+   - GitHub Codespaces needs nothing extra: personal accounts get a free monthly quota.
 2. **Secrets.** Run `./scripts/cloud-setup.sh`.
    - It creates `.env.cloud` (gitignored, mode 600) with new HMAC secrets, a webhook token and an n8n encryption key, all separate from your local ones.
    - It asks once for the n8n owner email and password, and stores only the bcrypt hash.
-3. **Neon.** Create a project (us-east-1 is closest to SnapDeploy). Get the **direct** connection string, not the pooled one, because n8n runs migrations and holds its own pool:
+3. **Neon.** Create a project. Get the **direct** connection string, not the pooled one, because n8n runs migrations and holds its own pool:
    - **CLI:** `npx neon@latest connection-string <branch> --project-id <id>`
    - **Dashboard:** **Connect**, with pooling off
 
@@ -63,17 +65,15 @@ You need `.env` from the quick start (the Clerk keys, plus `ADMIN_EMAILS` if you
    The image raises n8n's DB pool to 8 connections with a 60 s wait. With the default 2 connections and 20 s, startup tasks timed out against a remote database and the webhooks never registered (D37).
 4. **Convex Cloud.** Choose **Create project**, then **Production → Settings → Deploy key**. Add the key to `.env.cloud` as `CONVEX_DEPLOY_KEY=prod:...`.
 5. **Run `./scripts/cloud-setup.sh` again.** This time it:
-   - sets the Convex Cloud env vars: the issuer, both HMAC secrets, the webhook token, `ADMIN_EMAILS`, and `N8N_WEBHOOK_URL=https://lendloop-n8n.containers.snapdeploy.app/webhook`;
+   - sets the Convex Cloud env vars: the issuer, both HMAC secrets, the webhook token, `ADMIN_EMAILS`, and, once `N8N_PUBLIC_URL` is known (step 6), `N8N_WEBHOOK_URL=<N8N_PUBLIC_URL>/webhook`;
    - deploys the Convex functions;
-   - writes `.env.snapdeploy`, the n8n container env.
-
-   If your container has another URL, set `N8N_PUBLIC_URL=https://...` in `.env.cloud` first.
-6. **SnapDeploy.**
-   - Run `./scripts/n8n-sync-remote.sh` to import the credential and workflows into Neon (about 2 minutes).
-   - Run `./scripts/n8n-image.sh`.
-   - Upload `lendloop-n8n.tar.gz` with **Deploy Your Application → Docker image upload**: name `lendloop-n8n`, port `5678`, size small. To replace an image you must delete the container first: re-uploading to an existing name returns 409. The URL stays the same.
-   - Open **Environment** and paste the contents of `.env.snapdeploy`, then restart.
-   - The logs show `Owner was set up successfully`, and `https://lendloop-n8n.containers.snapdeploy.app/healthz` returns `{"status":"ok"}` about a minute after start.
+   - writes `.env.n8n`, the n8n container env.
+6. **Codespace.**
+   1. Run `gh auth refresh -h github.com -s codespace` once, then `./scripts/codespace-secrets.sh`. It uploads `.env.n8n` as Codespaces user secrets visible only to this repo's codespaces; gh reads the values from the file and prints names only.
+   2. Create the codespace: **Code → Codespaces → Create codespace on main** (or `gh codespace create -R <owner>/lendloop -b main`). On start it builds the image and runs n8n with those secrets. The public URL is `https://<codespace-name>-5678.app.github.dev`.
+   3. Make port 5678 **Public** so Convex can reach it without a GitHub login. The script tries `gh codespace ports visibility 5678:public`; if that fails, right-click the port in the **Ports** tab and choose **Port Visibility → Public**.
+   4. Add `N8N_PUBLIC_URL=https://<codespace-name>-5678.app.github.dev` to `.env.cloud` and re-run `./scripts/cloud-setup.sh`. This points Convex at the codespace.
+   5. Check: `<url>/healthz` returns `{"status":"ok"}` about a minute after start, and a POST to `<url>/webhook/lendloop/request-event` without the header token returns 403.
 7. **Vercel.** Import the GitHub repo and set:
 
    | Setting | Value |
@@ -87,20 +87,20 @@ You need `.env` from the quick start (the Clerk keys, plus `ADMIN_EMAILS` if you
 8. **Check it end to end.**
    1. Sign in on the Vercel URL. Your email becomes admin if it is in `ADMIN_EMAILS`.
    2. With a second account, request one of your tools.
-   3. The SnapDeploy logs show `[lendloop] request.created -> y***@...`, and Convex **Data → automationEvents** shows the event as `sent`.
+   3. In the codespace, `docker logs lendloop-n8n` shows `[lendloop] request.created -> y***@...`, and Convex **Data → automationEvents** shows the event as `sent`.
    4. For reminders, open "Overdue reminders" in the n8n editor and choose **Execute workflow**.
 
 ## How the free tiers behave
 
-- **Running hours.** SnapDeploy's free plan has 100 running hours a month. Stop the container between review windows. While it's down:
+- **Running hours.** The free personal quota is 120 core-hours a month, which is 60 hours on this 2-core machine. A codespace stops after 30 idle minutes by default; idle means no editor or terminal activity, and webhook traffic doesn't count. For a review window, raise the timeout (up to 240 minutes) in **GitHub → Settings → Codespaces → Default idle timeout**, then start the codespace again from **Code → Codespaces**. The URL stays the same as long as the codespace isn't deleted. While it's down:
   - the app keeps working;
   - Convex retries each event 4 times over about 12 minutes, then marks it `failed` with `lastError`, which shows on the loan card and in Admin. This is the designed "nothing fails silently" path.
-- **Startup.** For a few seconds after `/healthz` turns green, webhooks return 404 while the workflows register. The 30-second Convex retry covers that.
-- **Scheduled reminders** (08:00 UTC) run only while the container is up. During a review you can run them by hand as in step 8.
+- **Startup.** The image build and workflow import take about 2 minutes on the first start of a codespace. For a few seconds after `/healthz` turns green, webhooks return 404 while the workflows register. The 30-second Convex retry covers that.
+- **Scheduled reminders** (08:00 UTC) run only while the container is up. During a review you can run them by hand as in step 8. If you open the n8n editor in a browser, GitHub may show a one-time notice page for the forwarded port first.
 - **Neon** compute resumes on the first query after idling, which adds about a second. The first boot against an empty database runs about 300 migrations, which took about 2 minutes from Europe.
 
 ## Rotating or resetting
 
-- **One secret.** Delete its line from `.env.cloud` and re-run `cloud-setup.sh`, which updates Convex and rewrites `.env.snapdeploy`. Then re-paste the SnapDeploy env.
-- **n8n owner password.** Delete `N8N_INSTANCE_OWNER_PASSWORD_HASH` from `.env.cloud`, then re-run the script and re-paste.
-- **Never change `N8N_ENCRYPTION_KEY`** while Neon holds data, because n8n can no longer decrypt the stored credential. To start over, recreate the Neon database, then restart the container.
+- **One secret.** Delete its line from `.env.cloud` and re-run `cloud-setup.sh`, which updates Convex and rewrites `.env.n8n`. Then re-run `./scripts/codespace-secrets.sh` and rebuild the codespace (**Codespaces: Rebuild Container**).
+- **n8n owner password.** Delete `N8N_INSTANCE_OWNER_PASSWORD_HASH` from `.env.cloud`, then re-run both scripts and rebuild the codespace.
+- **Never change `N8N_ENCRYPTION_KEY`** while Neon holds data, because n8n can no longer decrypt the stored credential. To start over, recreate the Neon database, then rebuild the codespace.

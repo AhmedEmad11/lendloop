@@ -48,6 +48,6 @@ next-env.d.ts
 gitleaks-report*.json
 .convex-tmp/
 
-# hosted n8n image upload (scripts/n8n-image.sh)
+# docker-save archives
 *.tar.gz
 .neon

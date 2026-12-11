@@ -4,10 +4,9 @@
 # 2. if LENDLOOP_IMPORT_ON_BOOT=true: imports the header-auth credential from
 #    N8N_WEBHOOK_AUTH_TOKEN and imports + publishes the workflows in the image
 # 3. execs n8n
-# Import is off in the hosted image: on 0.25 vCPU each `n8n import`/`publish`
-# boots a full n8n, which kept the port closed ~8 min and failed the platform
-# health check. scripts/n8n-sync-remote.sh runs the same import from a dev
-# machine against the remote database instead.
+# scripts/codespace-n8n.sh turns import on. It defaults to off because on a
+# 0.25 vCPU host each `n8n import`/`publish` boots a full n8n and kept the
+# port closed for ~8 minutes (D38).
 set -eu
 
 missing=""

@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Prepares the free-tier live demo (Vercel + Convex Cloud + n8n on SnapDeploy +
+# Prepares the free-tier live demo (Vercel + Convex Cloud + n8n in a Codespace +
 # Neon Postgres). Safe to re-run; each step runs once its inputs exist.
 # See docs/DEPLOY.md.
 #
 #   1. creates .env.cloud (gitignored, chmod 600) with fresh secrets for the demo;
 #      they are separate from the local .env ones
 #   2. asks once for the n8n owner email + password and stores only a bcrypt hash
-#   3. writes .env.snapdeploy (gitignored, chmod 600): the n8n container env to
-#      paste into SnapDeploy > container > Environment
+#   3. writes .env.n8n (gitignored, chmod 600): the n8n container env, which
+#      scripts/codespace-secrets.sh uploads as Codespaces secrets
 #   4. with CONVEX_DEPLOY_KEY: sets the Convex Cloud env vars and deploys functions
 #
 # Secret values are never printed.
@@ -52,8 +52,9 @@ if has CONVEX_DEPLOY_KEY "$CLOUD"; then
   deployment=${deploy_key#*:}; deployment=${deployment%%|*}
   put CONVEX_HTTP_URL "https://$deployment.convex.site"
 fi
+# Public n8n URL (the codespace's forwarded port 5678). Unknown until the
+# codespace exists; Convex's N8N_WEBHOOK_URL is set once it is in .env.cloud.
 n8n_url=$(get N8N_PUBLIC_URL "$CLOUD" 2>/dev/null || true)
-n8n_url=${n8n_url:-https://lendloop-n8n.containers.snapdeploy.app}
 n8n_url=${n8n_url%/}
 
 CONTAINER_ENV="N8N_ENCRYPTION_KEY N8N_INSTANCE_OWNER_EMAIL N8N_INSTANCE_OWNER_PASSWORD_HASH
@@ -61,13 +62,12 @@ CONTAINER_ENV="N8N_ENCRYPTION_KEY N8N_INSTANCE_OWNER_EMAIL N8N_INSTANCE_OWNER_PA
   DB_POSTGRESDB_HOST DB_POSTGRESDB_DATABASE DB_POSTGRESDB_USER DB_POSTGRESDB_PASSWORD"
 
 # --- 3. n8n container env ---------------------------------------------------
-out=.env.snapdeploy
+out=.env.n8n
 : > "$out"; chmod 600 "$out"
 missing=""
 for key in $CONTAINER_ENV; do
   if has "$key" "$CLOUD"; then echo "$key=$(get "$key" "$CLOUD")" >> "$out"; else missing="$missing $key"; fi
 done
-echo "N8N_WEBHOOK_URL=$n8n_url/" >> "$out"
 echo "wrote $out (n8n container env, values not shown)"
 [ -z "$missing" ] || echo "  still missing:$missing"
 
@@ -79,7 +79,7 @@ if [ -n "${deploy_key:-}" ]; then
   envfile=$(mktemp); chmod 600 "$envfile"
   {
     echo "CLERK_JWT_ISSUER_DOMAIN=$issuer"
-    echo "N8N_WEBHOOK_URL=$n8n_url/webhook"
+    [ -z "$n8n_url" ] || echo "N8N_WEBHOOK_URL=$n8n_url/webhook"
     for key in LENDLOOP_N8N_HMAC_SECRET LENDLOOP_CONVEX_HMAC_SECRET N8N_WEBHOOK_AUTH_TOKEN; do
       echo "$key=$(get "$key" "$CLOUD")"
     done
@@ -96,5 +96,6 @@ echo
 has DB_POSTGRESDB_HOST "$CLOUD" || echo "- Add DB_POSTGRESDB_HOST/_DATABASE/_USER/_PASSWORD from Neon > Connect (pooling off) to $CLOUD."
 has CONVEX_DEPLOY_KEY "$CLOUD" || echo "- Add CONVEX_DEPLOY_KEY (Convex dashboard > Production > Settings > Deploy key) to $CLOUD."
 echo "- Re-run this script after adding any of the above."
-echo "- Paste .env.snapdeploy into SnapDeploy > lendloop-n8n > Environment (replace all), then restart it."
+echo "- Upload the n8n env as Codespaces secrets: ./scripts/codespace-secrets.sh, then create the codespace."
+[ -n "$n8n_url" ] || echo "- Once the codespace runs, add N8N_PUBLIC_URL=https://<codespace>-5678.app.github.dev to $CLOUD and re-run."
 echo "- Vercel env: NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY, CLERK_SECRET_KEY (from .env), CONVEX_DEPLOY_KEY (from $CLOUD)."

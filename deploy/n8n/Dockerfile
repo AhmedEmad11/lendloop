@@ -1,4 +1,5 @@
-# n8n for the LendLoop live demo on a container host (SnapDeploy).
+# n8n for the LendLoop live demo on a container host (GitHub Codespaces;
+# see .devcontainer/ and docs/DEPLOY.md).
 # Same image and flags as docker-compose.yml. Differences:
 #   - listens on 5678 behind the host's HTTPS proxy
 #   - stores data in external Postgres (the container disk is wiped on redeploy)

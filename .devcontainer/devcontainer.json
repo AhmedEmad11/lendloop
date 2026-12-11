@@ -1,0 +1,30 @@
+{
+  // Runs the hosted n8n for the live demo inside a GitHub Codespace
+  // (docs/DEPLOY.md). Secrets come from Codespaces user secrets scoped to this
+  // repo; nothing secret is stored here.
+  "name": "LendLoop n8n",
+  "image": "mcr.microsoft.com/devcontainers/base:ubuntu-24.04",
+  "features": {
+    "ghcr.io/devcontainers/features/docker-in-docker:2": {},
+    "ghcr.io/devcontainers/features/github-cli:1": {}
+  },
+  "hostRequirements": { "cpus": 2 },
+  "forwardPorts": [5678],
+  "portsAttributes": {
+    "5678": { "label": "n8n", "onAutoForward": "silent" }
+  },
+  "postStartCommand": "bash scripts/codespace-n8n.sh",
+  "secrets": {
+    "N8N_ENCRYPTION_KEY": { "description": "From .env.cloud (scripts/cloud-setup.sh)" },
+    "N8N_INSTANCE_OWNER_EMAIL": { "description": "n8n owner login email" },
+    "N8N_INSTANCE_OWNER_PASSWORD_HASH": { "description": "bcrypt hash of the n8n owner password" },
+    "N8N_WEBHOOK_AUTH_TOKEN": { "description": "Header token Convex sends to the n8n webhook" },
+    "LENDLOOP_N8N_HMAC_SECRET": { "description": "Convex signs, n8n verifies" },
+    "LENDLOOP_CONVEX_HMAC_SECRET": { "description": "n8n signs, Convex verifies" },
+    "CONVEX_HTTP_URL": { "description": "https://<deployment>.convex.site" },
+    "DB_POSTGRESDB_HOST": { "description": "Neon direct host" },
+    "DB_POSTGRESDB_DATABASE": { "description": "Neon database name" },
+    "DB_POSTGRESDB_USER": { "description": "Neon role" },
+    "DB_POSTGRESDB_PASSWORD": { "description": "Neon password" }
+  }
+}
